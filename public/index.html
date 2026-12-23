@@ -7,13 +7,41 @@
 <script>
 const $=id=>document.getElementById(id), arrow={"8":0,"9":45,"6":90,"3":135,"2":180,"1":225,"4":270,"7":315}, arrowLabel={"1":"Chéo xuống trái","2":"Xuống","3":"Chéo xuống phải","4":"Trái","6":"Phải","7":"Chéo lên trái","8":"Lên","9":"Chéo lên phải"};
 const prettyCode=c=>c.length===6?c:c.match(/.{1,4}/g).join("-");
-let code="",controller=null,serial=0,snapshot=null,arrows=true,timer=null,received=0;
+const LIVE_ORIGIN="https://d8-bil-gon6-live.tbil-game01.chatgpt.site";
+let code="",controller=null,serial=0,snapshot=null,arrows=true,timer=null,received=0,direct=true;
+const staleAfter=5000;
+setInterval(()=>{if(snapshot&&Date.now()-received>staleAfter)clear("Đang cập nhật lại từ máy chủ…");},500);
 function draw(){ const d=snapshot; $("lv").textContent=d?"LV "+d.lv+" · T"+d.turn:"LV — · T—";$("room").textContent=code?"Mã "+prettyCode(code)+(d?" · S"+d.slot:""):"Chờ mã máy";const board=$("board");board.replaceChildren();const lit=d?new Set([d.slot,...(d.slot<=3?[d.slot+3]:[])]):new Set();
 for(let i=1;i<=6;i++){const row=document.createElement("div");row.className="row"+(lit.has(i)?" green":"");const label=document.createElement("span");label.className="slot";label.textContent="S"+i;const keys=document.createElement("div");keys.className="keys";const value=d?d.skills[i-1]:"";if(value){for(const c of value){const k=document.createElement("span");k.className="key";if(arrows){k.setAttribute("aria-label",arrowLabel[c]);k.setAttribute("role","img");const shape=document.createElement("span");shape.className="arrow-shape";shape.style.setProperty("--angle",arrow[c]+"deg");for(let j=0;j<3;j++)shape.append(document.createElement("i"));k.append(shape);}else k.textContent=c;keys.append(k);}}else{const k=document.createElement("span");k.className="empty";k.textContent="—";keys.append(k);}row.append(label,keys);board.append(row);}}
 function state(s,on){$("badge").textContent=on?"Đang trực tuyến":"Đang chờ";$("badge").classList.toggle("online",on);$("state").textContent=s;}
 function clear(s){snapshot=null;draw();state(s,false);}
-async function poll(my){ if(my!==serial||!code)return; try{controller=new AbortController();const local=controller;const kill=setTimeout(()=>local.abort(),4000);let res;try{res=await fetch("/api/view/"+code,{cache:"no-store",signal:local.signal});}finally{clearTimeout(kill);}if(my!==serial)return;if(!res.ok)throw Error("network");const data=await res.json();if(my!==serial)return;
-if(data.online&&data.board){const changed=JSON.stringify(snapshot)!==JSON.stringify(data.board);snapshot=data.board;received=Date.now();if(changed)draw();state(data.board.status||"Đã đồng bộ",true);}else clear("Máy chưa chia sẻ hoặc đã ngắt kết nối.");}catch(e){if(my===serial){if(Date.now()-received>2500)clear("Mất kết nối. Đang thử lại…");else state("Đang kết nối lại…",false);}}finally{if(my===serial)timer=setTimeout(()=>poll(my),snapshot?650:1800);}}
-function join(value){const next=value.replace(/[\s-]/g,"").toUpperCase();if(!/^[0-9A-HJKMNPQRSTVWXYZ]{6}$/.test(next)&&!/^[0-9A-F]{16}$/.test(next)){$("help").textContent="Nhập mã LIVE 6 ký tự hoặc mã cũ 16 ký tự.";return;}if(controller)controller.abort();clearTimeout(timer);serial++;code=next;$("code").value=prettyCode(next);$("copy").disabled=false;$("help").textContent="Đã chọn máy. Chờ tín hiệu từ phần mềm.";history.replaceState(null,"","?code="+code);clear("Đang kết nối…");poll(serial);}
+async function poll(my){
+ if(my!==serial||!code)return;
+ const local=new AbortController();controller=local;
+ const path="/api/view/"+code, useDirect=direct;
+ const kill=setTimeout(()=>local.abort(),10000);
+ let failed=false;
+ try{
+  const res=await fetch((useDirect?LIVE_ORIGIN:"")+path,{cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer",signal:local.signal});
+  if(my!==serial)return;
+  if(!res.ok)throw Error("HTTP "+res.status);
+  const data=await res.json();
+  if(my!==serial)return;
+  if(typeof data.online!=="boolean"||(data.online&&!data.board))throw Error("Invalid LIVE response");
+  if(data.online){
+   const changed=JSON.stringify(snapshot)!==JSON.stringify(data.board);
+   snapshot=data.board;received=Date.now();if(changed)draw();
+   state(data.board.status||"Đã đồng bộ",true);
+  }else clear("Máy chưa chia sẻ hoặc đã ngắt kết nối.");
+ }catch(e){
+  if(my!==serial)return;
+  failed=true;direct=!useDirect;
+  clear("Đang thử đường kết nối "+(direct?"trực tiếp":"dự phòng")+"…");
+ }finally{
+  clearTimeout(kill);
+  if(my===serial)timer=setTimeout(()=>poll(my),failed?350:(snapshot?650:1800));
+ }
+}
+function join(value){const next=value.replace(/[\s-]/g,"").toUpperCase();if(!/^[0-9A-HJKMNPQRSTVWXYZ]{6}$/.test(next)&&!/^[0-9A-F]{16}$/.test(next)){$("help").textContent="Nhập mã LIVE 6 ký tự hoặc mã cũ 16 ký tự.";return;}if(controller)controller.abort();clearTimeout(timer);serial++;code=next;direct=true;received=0;$("code").value=prettyCode(next);$("copy").disabled=false;$("help").textContent="Đã chọn máy. Chờ tín hiệu từ phần mềm.";history.replaceState(null,"","?code="+code);clear("Đang kết nối…");poll(serial);}
 $("join").addEventListener("submit",e=>{e.preventDefault();join($("code").value)});$("format").onclick=()=>{arrows=!arrows;$("format").textContent=arrows?"Mũi tên":"Số";draw()};$("full").onclick=()=>{const on=document.body.classList.toggle("full-mode");$("full").textContent=on?"Thu nhỏ":"To màn hình";};$("copy").onclick=async()=>{const url=location.origin+"/?code="+code;try{if(navigator.share){await navigator.share({title:"D8 Gọn 6",url});}else{await navigator.clipboard.writeText(url);$("help").textContent="Đã sao chép link.";$("state").textContent="Đã sao chép link chia sẻ.";}}catch{ window.prompt("Sao chép link",url);}};draw();let initial=new URLSearchParams(location.search).get("code");if(initial)join(initial);
 </script></body></html>
